@@ -18,6 +18,32 @@ import (
 	"github.com/hashicorp/terraform-provider-azurerm/internal/tf/validation"
 )
 
+type SiteContainer struct {
+	Name                        string                `tfschema:"name"`
+	Image                       string                `tfschema:"image"`
+	IsMain                      bool                  `tfschema:"is_main"`
+	TargetPort                  string                `tfschema:"target_port"`
+	AuthType                    string                `tfschema:"auth_type"`
+	UserManagedIdentityClientId string                `tfschema:"user_managed_identity_client_id"`
+	UserName                    string                `tfschema:"user_name"`
+	PasswordSecret              string                `tfschema:"password_secret"`
+	StartupCommand              string                `tfschema:"startup_command"`
+	EnvironmentVariables        []EnvironmentVariable `tfschema:"environment_variable"`
+	VolumeMounts                []VolumeMount         `tfschema:"volume_mount"`
+}
+
+type EnvironmentVariable struct {
+	Name  string `tfschema:"name"`
+	Value string `tfschema:"value"`
+}
+
+type VolumeMount struct {
+	ContainerMountPath string `tfschema:"container_mount_path"`
+	Data               string `tfschema:"data"`
+	ReadOnly           bool   `tfschema:"read_only"`
+	VolumeSubPath      string `tfschema:"volume_sub_path"`
+}
+
 type SiteConfigLinux struct {
 	AlwaysOn                      bool                    `tfschema:"always_on"`
 	ApiManagementConfigId         string                  `tfschema:"api_management_api_id"`
@@ -52,6 +78,7 @@ type SiteConfigLinux struct {
 	DetailedErrorLogging          bool                    `tfschema:"detailed_error_logging_enabled"`
 	LinuxFxVersion                string                  `tfschema:"linux_fx_version"`
 	VnetRouteAllEnabled           bool                    `tfschema:"vnet_route_all_enabled"`
+	SiteContainers                []SiteContainer         `tfschema:"sitecontainer"`
 	// SiteLimits []SiteLimitsSettings `tfschema:"site_limits"` // TODO - New block to (possibly) support? No way to configure this in the portal?
 }
 
@@ -265,6 +292,121 @@ func SiteConfigSchemaLinux() *pluginsdk.Schema {
 				"linux_fx_version": {
 					Type:     pluginsdk.TypeString,
 					Computed: true,
+				},
+
+				"sitecontainer": {
+					Type:     pluginsdk.TypeList,
+					Optional: true,
+					Elem: &pluginsdk.Resource{
+						Schema: map[string]*pluginsdk.Schema{
+							"name": {
+								Type:         pluginsdk.TypeString,
+								Required:     true,
+								ValidateFunc: validation.StringIsNotEmpty,
+							},
+
+							"image": {
+								Type:         pluginsdk.TypeString,
+								Required:     true,
+								ValidateFunc: validation.StringIsNotEmpty,
+							},
+
+							"is_main": {
+								Type:     pluginsdk.TypeBool,
+								Required: true,
+							},
+
+							"target_port": {
+								Type:         pluginsdk.TypeString,
+								Required:     true,
+								ValidateFunc: validation.StringIsNotEmpty,
+							},
+
+							"auth_type": {
+								Type:     pluginsdk.TypeString,
+								Optional: true,
+								Default:  string(webapps.AuthTypeAnonymous),
+								ValidateFunc: validation.StringInSlice([]string{
+									string(webapps.AuthTypeAnonymous),
+									string(webapps.AuthTypeSystemIdentity),
+									string(webapps.AuthTypeUserAssigned),
+									string(webapps.AuthTypeUserCredentials),
+								}, false),
+							},
+
+							"user_managed_identity_client_id": {
+								Type:         pluginsdk.TypeString,
+								Optional:     true,
+								ValidateFunc: validation.IsUUID,
+							},
+
+							"user_name": {
+								Type:     pluginsdk.TypeString,
+								Optional: true,
+							},
+
+							"password_secret": {
+								Type:      pluginsdk.TypeString,
+								Optional:  true,
+								Sensitive: true,
+							},
+
+							"startup_command": {
+								Type:     pluginsdk.TypeString,
+								Optional: true,
+							},
+
+							"environment_variable": {
+								Type:     pluginsdk.TypeList,
+								Optional: true,
+								Elem: &pluginsdk.Resource{
+									Schema: map[string]*pluginsdk.Schema{
+										"name": {
+											Type:         pluginsdk.TypeString,
+											Required:     true,
+											ValidateFunc: validation.StringIsNotEmpty,
+										},
+
+										"value": {
+											Type:     pluginsdk.TypeString,
+											Required: true,
+										},
+									},
+								},
+							},
+
+							"volume_mount": {
+								Type:     pluginsdk.TypeList,
+								Optional: true,
+								Elem: &pluginsdk.Resource{
+									Schema: map[string]*pluginsdk.Schema{
+										"container_mount_path": {
+											Type:         pluginsdk.TypeString,
+											Required:     true,
+											ValidateFunc: validation.StringIsNotEmpty,
+										},
+
+										"data": {
+											Type:     pluginsdk.TypeString,
+											Optional: true,
+										},
+
+										"read_only": {
+											Type:     pluginsdk.TypeBool,
+											Optional: true,
+											Default:  false,
+										},
+
+										"volume_sub_path": {
+											Type:         pluginsdk.TypeString,
+											Required:     true,
+											ValidateFunc: validation.StringIsNotEmpty,
+										},
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -1368,4 +1510,173 @@ func flattenAutoHealSettingsLinux(autoHealRules *webapps.AutoHealRules) []AutoHe
 	}
 
 	return nil
+}
+
+func ExpandSiteContainers(input []SiteContainer) (*[]webapps.SiteContainer, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+
+	result := make([]webapps.SiteContainer, 0, len(input))
+	mainCount := 0
+
+	for _, container := range input {
+		if container.IsMain {
+			mainCount++
+		}
+
+		siteContainer := webapps.SiteContainer{
+			Name: pointer.To(container.Name),
+			Properties: &webapps.SiteContainerProperties{
+				Image:  container.Image,
+				IsMain: container.IsMain,
+			},
+		}
+
+		if container.TargetPort != "" {
+			siteContainer.Properties.TargetPort = pointer.To(container.TargetPort)
+		}
+
+		if container.AuthType != "" {
+			authType := webapps.AuthType(container.AuthType)
+			siteContainer.Properties.AuthType = &authType
+		}
+
+		if container.UserManagedIdentityClientId != "" {
+			siteContainer.Properties.UserManagedIdentityClientId = pointer.To(container.UserManagedIdentityClientId)
+		}
+
+		if container.UserName != "" {
+			siteContainer.Properties.UserName = pointer.To(container.UserName)
+		}
+
+		if container.PasswordSecret != "" {
+			siteContainer.Properties.PasswordSecret = pointer.To(container.PasswordSecret)
+		}
+
+		if container.StartupCommand != "" {
+			siteContainer.Properties.StartUpCommand = pointer.To(container.StartupCommand)
+		}
+
+		// Expand environment variables
+		if len(container.EnvironmentVariables) > 0 {
+			envVars := make([]webapps.EnvironmentVariable, 0, len(container.EnvironmentVariables))
+			for _, envVar := range container.EnvironmentVariables {
+				envVars = append(envVars, webapps.EnvironmentVariable{
+					Name:  envVar.Name,
+					Value: envVar.Value,
+				})
+			}
+			siteContainer.Properties.EnvironmentVariables = &envVars
+		}
+
+		// Expand volume mounts
+		if len(container.VolumeMounts) > 0 {
+			volumeMounts := make([]webapps.VolumeMount, 0, len(container.VolumeMounts))
+			for _, mount := range container.VolumeMounts {
+				volumeMount := webapps.VolumeMount{
+					ContainerMountPath: mount.ContainerMountPath,
+					VolumeSubPath:      mount.VolumeSubPath,
+				}
+
+				if mount.Data != "" {
+					volumeMount.Data = pointer.To(mount.Data)
+				}
+
+				volumeMount.ReadOnly = pointer.To(mount.ReadOnly)
+
+				volumeMounts = append(volumeMounts, volumeMount)
+			}
+			siteContainer.Properties.VolumeMounts = &volumeMounts
+		}
+
+		result = append(result, siteContainer)
+	}
+
+	// Validation: exactly one main container
+	if mainCount != 1 {
+		return nil, fmt.Errorf("exactly one sitecontainer must have is_main=true, found %d", mainCount)
+	}
+
+	return &result, nil
+}
+
+func FlattenSiteContainers(input *[]webapps.SiteContainer) []SiteContainer {
+	if input == nil || len(*input) == 0 {
+		return []SiteContainer{}
+	}
+
+	result := make([]SiteContainer, 0, len(*input))
+
+	for _, container := range *input {
+		item := SiteContainer{}
+
+		if container.Name != nil {
+			item.Name = *container.Name
+		}
+
+		if props := container.Properties; props != nil {
+			item.Image = props.Image
+			item.IsMain = props.IsMain
+
+			if props.TargetPort != nil {
+				item.TargetPort = *props.TargetPort
+			}
+
+			if props.AuthType != nil {
+				item.AuthType = string(*props.AuthType)
+			}
+
+			if props.UserManagedIdentityClientId != nil {
+				item.UserManagedIdentityClientId = *props.UserManagedIdentityClientId
+			}
+
+			if props.UserName != nil {
+				item.UserName = *props.UserName
+			}
+
+			// Note: password_secret is sensitive and won't be returned by API
+			if props.StartUpCommand != nil {
+				item.StartupCommand = *props.StartUpCommand
+			}
+
+			// Flatten environment variables
+			if props.EnvironmentVariables != nil && len(*props.EnvironmentVariables) > 0 {
+				envVars := make([]EnvironmentVariable, 0, len(*props.EnvironmentVariables))
+				for _, envVar := range *props.EnvironmentVariables {
+					envVars = append(envVars, EnvironmentVariable{
+						Name:  envVar.Name,
+						Value: envVar.Value,
+					})
+				}
+				item.EnvironmentVariables = envVars
+			}
+
+			// Flatten volume mounts
+			if props.VolumeMounts != nil && len(*props.VolumeMounts) > 0 {
+				volumeMounts := make([]VolumeMount, 0, len(*props.VolumeMounts))
+				for _, mount := range *props.VolumeMounts {
+					volumeMount := VolumeMount{
+						ContainerMountPath: mount.ContainerMountPath,
+						VolumeSubPath:      mount.VolumeSubPath,
+					}
+
+					if mount.Data != nil {
+						volumeMount.Data = *mount.Data
+					}
+
+					if mount.ReadOnly != nil {
+						volumeMount.ReadOnly = *mount.ReadOnly
+					}
+
+					volumeMounts = append(volumeMounts, volumeMount)
+				}
+				item.VolumeMounts = volumeMounts
+			}
+		}
+
+		result = append(result, item)
+	}
+
+	return result
 }

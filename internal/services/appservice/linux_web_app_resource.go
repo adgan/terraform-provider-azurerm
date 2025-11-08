@@ -518,6 +518,23 @@ func (r LinuxWebAppResource) Create() sdk.ResourceFunc {
 				}
 			}
 
+			// Create sitecontainers if configured
+			if len(sc.SiteContainers) > 0 {
+				containers, err := helpers.ExpandSiteContainers(sc.SiteContainers)
+				if err != nil {
+					return fmt.Errorf("expanding sitecontainers for Linux %s: %+v", id, err)
+				}
+
+				for _, container := range *containers {
+					containerName := pointer.From(container.Name)
+					containerId := webapps.NewSitecontainerID(id.SubscriptionId, id.ResourceGroupName, id.SiteName, containerName)
+
+					if _, err := client.CreateOrUpdateSiteContainer(ctx, containerId, container); err != nil {
+						return fmt.Errorf("creating sitecontainer %q for Linux %s: %+v", containerName, id, err)
+					}
+				}
+			}
+
 			return nil
 		},
 	}
@@ -679,6 +696,16 @@ func (r LinuxWebAppResource) Read() sdk.ResourceFunc {
 
 				if helpers.FxStringHasPrefix(siteConfig.LinuxFxVersion, helpers.FxStringPrefixDocker) {
 					siteConfig.DecodeDockerAppStack(state.AppSettings)
+				}
+
+				// Read sitecontainers
+				containersResp, err := client.ListSiteContainers(ctx, *id)
+				if err != nil && !response.WasNotFound(containersResp.HttpResponse) {
+					return fmt.Errorf("reading sitecontainers for Linux %s: %+v", id, err)
+				}
+
+				if containersResp.Model != nil && len(*containersResp.Model) > 0 {
+					siteConfig.SiteContainers = helpers.FlattenSiteContainers(containersResp.Model)
 				}
 
 				state.SiteConfig = []helpers.SiteConfigLinux{siteConfig}
@@ -1004,6 +1031,61 @@ func (r LinuxWebAppResource) Update() sdk.ResourceFunc {
 				}
 				if _, err := client.UpdateScmAllowed(ctx, *id, sitePolicy); err != nil {
 					return fmt.Errorf("setting basic auth for deploy publishing credentials for %s: %+v", id, err)
+				}
+			}
+
+			// Handle sitecontainer updates
+			if metadata.ResourceData.HasChange("site_config.0.sitecontainer") {
+				oldContainersRaw, newContainersRaw := metadata.ResourceData.GetChange("site_config.0.sitecontainer")
+
+				// Build maps of old and new container names
+				oldContainerMap := make(map[string]bool)
+				if oldContainersList, ok := oldContainersRaw.([]interface{}); ok {
+					for _, v := range oldContainersList {
+						if container, ok := v.(map[string]interface{}); ok {
+							if name, ok := container["name"].(string); ok {
+								oldContainerMap[name] = true
+							}
+						}
+					}
+				}
+
+				newContainerMap := make(map[string]bool)
+				if newContainersList, ok := newContainersRaw.([]interface{}); ok {
+					for _, v := range newContainersList {
+						if container, ok := v.(map[string]interface{}); ok {
+							if name, ok := container["name"].(string); ok {
+								newContainerMap[name] = true
+							}
+						}
+					}
+				}
+
+				// Delete containers that no longer exist
+				for name := range oldContainerMap {
+					if !newContainerMap[name] {
+						containerId := webapps.NewSitecontainerID(id.SubscriptionId, id.ResourceGroupName, id.SiteName, name)
+						if _, err := client.DeleteSiteContainer(ctx, containerId); err != nil {
+							return fmt.Errorf("deleting sitecontainer %q for Linux %s: %+v", name, id, err)
+						}
+					}
+				}
+
+				// Create or update containers
+				if len(sc.SiteContainers) > 0 {
+					containers, err := helpers.ExpandSiteContainers(sc.SiteContainers)
+					if err != nil {
+						return fmt.Errorf("expanding sitecontainers for Linux %s: %+v", id, err)
+					}
+
+					for _, container := range *containers {
+						containerName := pointer.From(container.Name)
+						containerId := webapps.NewSitecontainerID(id.SubscriptionId, id.ResourceGroupName, id.SiteName, containerName)
+
+						if _, err := client.CreateOrUpdateSiteContainer(ctx, containerId, container); err != nil {
+							return fmt.Errorf("updating sitecontainer %q for Linux %s: %+v", containerName, id, err)
+						}
+					}
 				}
 			}
 

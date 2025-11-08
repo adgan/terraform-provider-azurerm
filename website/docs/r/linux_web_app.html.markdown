@@ -41,6 +41,72 @@ resource "azurerm_linux_web_app" "example" {
 
 ```
 
+## Example Usage with Sidecar Containers
+
+```hcl
+provider "azurerm" {
+  features {}
+}
+
+resource "azurerm_resource_group" "example" {
+  name     = "example-resources"
+  location = "West Europe"
+}
+
+resource "azurerm_service_plan" "example" {
+  name                = "example-plan"
+  resource_group_name = azurerm_resource_group.example.name
+  location            = azurerm_resource_group.example.location
+  os_type             = "Linux"
+  sku_name            = "P1v2"
+}
+
+resource "azurerm_linux_web_app" "example" {
+  name                = "example-app"
+  location            = azurerm_resource_group.example.location
+  resource_group_name = azurerm_resource_group.example.name
+  service_plan_id     = azurerm_service_plan.example.id
+
+  site_config {
+    # Main application container
+    sitecontainer {
+      name        = "main"
+      image       = "myregistry.azurecr.io/myapp:v1"
+      is_main     = true
+      target_port = "80"
+      auth_type   = "SystemIdentity"
+
+      environment_variable {
+        name  = "APP_ENV"
+        value = "production"
+      }
+    }
+
+    # Monitoring sidecar
+    sitecontainer {
+      name            = "monitoring"
+      image           = "datadog/agent:latest"
+      is_main         = false
+      target_port     = "8126"
+      auth_type       = "Anonymous"
+      startup_command = "/entrypoint.sh"
+
+      environment_variable {
+        name  = "DD_API_KEY"
+        value = "DD_API_KEY_SETTING"
+      }
+
+      volume_mount {
+        container_mount_path = "/var/run/docker.sock"
+        volume_sub_path      = "docker-sock"
+        read_only            = true
+      }
+    }
+  }
+}
+
+```
+
 ## Arguments Reference
 
 The following arguments are supported:
@@ -746,6 +812,10 @@ A `site_config` block supports the following:
 
 * `scm_use_main_ip_restriction` - (Optional) Should the Linux Web App `ip_restriction` configuration be used for the SCM also.
 
+* `sitecontainer` - (Optional) One or more `sitecontainer` blocks as defined below. Used to configure the sidecar pattern for running multiple containers.
+
+~> **Note:** When using `sitecontainer`, the web app will use the sidecar pattern instead of the standard single container mode. Exactly one container must have `is_main` set to `true`.
+
 * `use_32_bit_worker` - (Optional) Should the Linux Web App use a 32-bit worker? Defaults to `true`.
 
 * `vnet_route_all_enabled` - (Optional) Should all outbound traffic have NAT Gateways, Network Security Groups and User Defined Routes applied? Defaults to `false`.
@@ -753,6 +823,52 @@ A `site_config` block supports the following:
 * `websockets_enabled` - (Optional) Should Web Sockets be enabled? Defaults to `false`.
 
 * `worker_count` - (Optional) The number of Workers for this Linux App Service.
+
+---
+
+A `sitecontainer` block supports the following:
+
+* `name` - (Required) The name of the container.
+
+* `image` - (Required) The container image reference, in the format `registry/image:tag` (e.g., `mcr.microsoft.com/azuredocs/aci-helloworld:latest`).
+
+* `is_main` - (Required) Whether this is the main container. Exactly one container in the configuration must have this set to `true`.
+
+* `target_port` - (Required) The port on which the container listens. Typically `80` for the main container.
+
+* `auth_type` - (Optional) The authentication type for pulling the container image. Possible values are `Anonymous`, `SystemIdentity`, `UserAssigned`, and `UserCredentials`. Defaults to `Anonymous`.
+
+* `user_managed_identity_client_id` - (Optional) The Client ID of the User Assigned Managed Identity to use when `auth_type` is set to `UserAssigned`.
+
+* `user_name` - (Optional) The username for container registry authentication when `auth_type` is set to `UserCredentials`.
+
+* `password_secret` - (Optional) The name of the app setting containing the password when `auth_type` is set to `UserCredentials`.
+
+* `startup_command` - (Optional) The startup command to run in the container.
+
+* `environment_variable` - (Optional) One or more `environment_variable` blocks as defined below.
+
+* `volume_mount` - (Optional) One or more `volume_mount` blocks as defined below.
+
+---
+
+An `environment_variable` block supports the following:
+
+* `name` - (Required) The name of the environment variable.
+
+* `value` - (Required) The value of the environment variable. This typically references an app setting name.
+
+---
+
+A `volume_mount` block supports the following:
+
+* `container_mount_path` - (Required) The path in the container where the volume should be mounted.
+
+* `volume_sub_path` - (Required) The sub-path in the volume to mount.
+
+* `data` - (Optional) Configuration data for the volume.
+
+* `read_only` - (Optional) Whether the volume mount is read-only. Defaults to `false`.
 
 ---
 

@@ -4081,3 +4081,156 @@ resource "azurerm_linux_web_app" "test" {
 }
 `, r.baseTemplate(data), data.RandomInteger, data.RandomInteger)
 }
+
+func TestAccLinuxWebApp_siteContainerBasic(t *testing.T) {
+	data := acceptance.BuildTestData(t, "azurerm_linux_web_app", "test")
+	r := LinuxWebAppResource{}
+
+	data.ResourceTest(t, r, []acceptance.TestStep{
+		{
+			Config: r.siteContainerBasic(data),
+			Check: acceptance.ComposeTestCheckFunc(
+				check.That(data.ResourceName).ExistsInAzure(r),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.#").HasValue("1"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.name").HasValue("main"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.is_main").HasValue("true"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.target_port").HasValue("80"),
+			),
+		},
+		data.ImportStep("site_credential.0.password"),
+	})
+}
+
+func TestAccLinuxWebApp_siteContainerComplete(t *testing.T) {
+	data := acceptance.BuildTestData(t, "azurerm_linux_web_app", "test")
+	r := LinuxWebAppResource{}
+
+	data.ResourceTest(t, r, []acceptance.TestStep{
+		{
+			Config: r.siteContainerComplete(data),
+			Check: acceptance.ComposeTestCheckFunc(
+				check.That(data.ResourceName).ExistsInAzure(r),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.#").HasValue("2"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.name").HasValue("main"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.is_main").HasValue("true"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.0.environment_variable.#").HasValue("2"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.1.name").HasValue("sidecar"),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.1.is_main").HasValue("false"),
+			),
+		},
+		data.ImportStep("site_credential.0.password", "site_config.0.sitecontainer.1.password_secret"),
+	})
+}
+
+func TestAccLinuxWebApp_siteContainerUpdate(t *testing.T) {
+	data := acceptance.BuildTestData(t, "azurerm_linux_web_app", "test")
+	r := LinuxWebAppResource{}
+
+	data.ResourceTest(t, r, []acceptance.TestStep{
+		{
+			Config: r.siteContainerBasic(data),
+			Check: acceptance.ComposeTestCheckFunc(
+				check.That(data.ResourceName).ExistsInAzure(r),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.#").HasValue("1"),
+			),
+		},
+		data.ImportStep("site_credential.0.password"),
+		{
+			Config: r.siteContainerComplete(data),
+			Check: acceptance.ComposeTestCheckFunc(
+				check.That(data.ResourceName).ExistsInAzure(r),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.#").HasValue("2"),
+			),
+		},
+		data.ImportStep("site_credential.0.password", "site_config.0.sitecontainer.1.password_secret"),
+		{
+			Config: r.siteContainerBasic(data),
+			Check: acceptance.ComposeTestCheckFunc(
+				check.That(data.ResourceName).ExistsInAzure(r),
+				check.That(data.ResourceName).Key("site_config.0.sitecontainer.#").HasValue("1"),
+			),
+		},
+		data.ImportStep("site_credential.0.password"),
+	})
+}
+
+func (r LinuxWebAppResource) siteContainerBasic(data acceptance.TestData) string {
+	return fmt.Sprintf(`
+provider "azurerm" {
+  features {}
+}
+
+%s
+
+resource "azurerm_linux_web_app" "test" {
+  name                = "acctestWA-%d"
+  location            = azurerm_resource_group.test.location
+  resource_group_name = azurerm_resource_group.test.name
+  service_plan_id     = azurerm_service_plan.test.id
+
+  site_config {
+    sitecontainer {
+      name        = "main"
+      image       = "mcr.microsoft.com/azuredocs/aci-helloworld:latest"
+      is_main     = true
+      target_port = "80"
+    }
+  }
+}
+`, r.baseTemplate(data), data.RandomInteger)
+}
+
+func (r LinuxWebAppResource) siteContainerComplete(data acceptance.TestData) string {
+	return fmt.Sprintf(`
+provider "azurerm" {
+  features {}
+}
+
+%s
+
+resource "azurerm_linux_web_app" "test" {
+  name                = "acctestWA-%d"
+  location            = azurerm_resource_group.test.location
+  resource_group_name = azurerm_resource_group.test.name
+  service_plan_id     = azurerm_service_plan.test.id
+
+  site_config {
+    sitecontainer {
+      name        = "main"
+      image       = "mcr.microsoft.com/azuredocs/aci-helloworld:latest"
+      is_main     = true
+      target_port = "80"
+      auth_type   = "Anonymous"
+
+      environment_variable {
+        name  = "ENV_VAR_1"
+        value = "value1"
+      }
+
+      environment_variable {
+        name  = "ENV_VAR_2"
+        value = "value2"
+      }
+    }
+
+    sitecontainer {
+      name            = "sidecar"
+      image           = "mcr.microsoft.com/azuredocs/aci-tutorial-sidecar"
+      is_main         = false
+      target_port     = "2000"
+      auth_type       = "UserCredentials"
+      user_name       = "testuser"
+      password_secret = "test-secret"
+      startup_command = "/start.sh"
+
+      volume_mount {
+        container_mount_path = "/mnt/data"
+        data                 = "config-data"
+        read_only            = false
+        volume_sub_path      = "subpath"
+      }
+    }
+  }
+}
+`, r.baseTemplate(data), data.RandomInteger)
+}
